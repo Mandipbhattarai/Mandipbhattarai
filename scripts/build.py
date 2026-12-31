@@ -111,45 +111,60 @@ text{{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sa
     (ROOT / f"assets/{name}-{theme}.svg").write_text(svg)
 
 
+SHOWN, SLOT = 3, 11  # quotes per loop, and seconds each one gets
+
+
 def code_window(today, theme):
-    """Today's quote as a small editor window, typed out line by line."""
+    """A small editor window that types out this week's quotes in turn, and starts over."""
     t, dark = THEMES[theme], theme == "dark"
     bg, bar, edge, string = ("#12161f", "#1a202b", "#2a3240", "#f0c674") if dark else ("#fbfbfc", "#f0f2f5", "#d8dee4", "#8a5a00")
-    text, who = QUOTES[today.toordinal() % len(QUOTES)]
-    count = len(textwrap.wrap(text, 30))
-    # Narrowest width that keeps the line count, so no word is left alone on the last line.
-    wrapped = next(w for n in range(12, 31) if len(w := textwrap.wrap(text, n)) == count)
     span = lambda colour, value: f'<tspan style="fill:{colour}">{escape(value)}</tspan>'
-    lines = [(0, 15, span(t["accent"], "const") + span(t["text"], " quote ") + span(t["mute"], "= ") + span(string, "`"))]
-    lines += [(16, len(l), span(string, l)) for l in wrapped]
-    lines += [(0, 2, span(string, "`") + span(t["mute"], ";")), (0, len(who) + 3, span(t["mute"], "// " + who))]
-    x, w, h = 530, 309, 30 + 28 + len(lines) * 22
+    quotes = []
+    for k in range(SHOWN):
+        text, who = QUOTES[(today.toordinal() // 7 * SHOWN + k) % len(QUOTES)]
+        count = len(textwrap.wrap(text, 30))
+        # Narrowest width that keeps the line count, so no word is left alone on the last line.
+        wrapped = next(w for n in range(12, 31) if len(w := textwrap.wrap(text, n)) == count)
+        quotes.append([(16, len(l), span(string, l)) for l in wrapped]
+                      + [(0, 2, span(string, "`") + span(t["mute"], ";")), (0, len(who) + 3, span(t["mute"], "// " + who))])
+    x, w, h = 530, 309, 30 + 28 + (1 + max(map(len, quotes))) * 22
     y = 110 - h / 2
     out = [f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="10" fill="{bg}" stroke="{edge}"/>'
            f'<path d="M{x + .5} {y + 30}v-20a9.5 9.5 0 0 1 9.5-9.5h{w - 20}a9.5 9.5 0 0 1 9.5 9.5v20z" fill="{bar}"/>']
     out += [f'<circle cx="{x + 22 + i * 15}" cy="{y + 15}" r="4.5" fill="{c}"/>' for i, c in enumerate(("#ff5f57", "#febc2e", "#28c840"))]
-    out.append(f'<text class="m c" x="{x + 70}" y="{y + 19.5}" font-size="12">quote.ts</text>')
-    start = .5
-    for i, (indent, n, code) in enumerate(lines):
-        out.append(f'<text class="c t" x="{x + 20 + indent}" y="{y + 60 + i * 22}" font-size="14" '
-                   f'style="animation-duration:{n * .035:.2f}s;animation-timing-function:steps({n + 2});animation-delay:{start:.2f}s">{code}</text>')
-        start += n * .035 + .08
-    end = x + 20 + (len(who) + 3) * 8.43 + 4
-    out.append(f'<rect class="k" x="{end:.1f}" y="{y + 48 + (len(lines) - 1) * 22}" width="7" height="15" fill="{t["accent"]}" style="animation-delay:{start:.2f}s"/>')
-    return "".join(out)
+    out.append(f'<text class="m c" x="{x + 70}" y="{y + 19.5}" font-size="12">quote.ts</text><text class="c" x="{x + 20}" y="{y + 60}" font-size="14">'
+               + span(t["accent"], "const") + span(t["text"], " quote ") + span(t["mute"], "= ") + span(string, "`") + "</text>")
+    total = SHOWN * SLOT
+    pc = lambda seconds: f"{seconds / total * 100:.2f}%"
+    css = f".q{{opacity:0;animation:{total}s steps(1) infinite}}.q0{{opacity:1}}.l{{animation:{total}s infinite}}"
+    hidden, typed = "clip-path:inset(0 100% 0 0)", "clip-path:inset(0 -60% 0 0)"
+    for k, lines in enumerate(quotes):
+        clock = k * SLOT + .4
+        out.append(f'<g class="q q{k}" style="animation-name:q{k}">')
+        css += f"@keyframes q{k}{{0%{{opacity:{int(k == 0)}}}{pc(k * SLOT) + '{opacity:1}' if k else ''}{pc((k + 1) * SLOT - .01)},100%{{opacity:0}}}}"
+        for i, (indent, n, code) in enumerate(lines):
+            stop = clock + n * .035
+            out.append(f'<text class="c l" x="{x + 20 + indent}" y="{y + 82 + i * 22}" font-size="14" style="animation-name:l{k}{i}">{code}</text>')
+            css += (f"@keyframes l{k}{i}{{0%{{{hidden}}}{pc(clock)}{{{hidden};animation-timing-function:steps({n + 2})}}"
+                    f"{pc(stop)},100%{{{typed}}}}}")
+            clock = stop + .08
+        end = x + 20 + lines[-1][1] * 8.43 + 4
+        out.append(f'<g class="l" style="animation-name:l{k}{len(lines) - 1}"><rect class="k" x="{end:.1f}" y="{y + 70 + (len(lines) - 1) * 22}" '
+                   f'width="7" height="15" fill="{t["accent"]}"/></g></g>')
+    return "".join(out), css
 
 
 def header(today, theme):
     css = """.r{opacity:0;animation:r 12s infinite}.r0{opacity:1}
 @keyframes r{0%{opacity:0;transform:translateY(12px)}4%,30%{opacity:1;transform:none}33.3%,100%{opacity:0;transform:translateY(-12px)}}
 .c{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.t{animation:t 1s both}@keyframes t{from{clip-path:inset(0 100% 0 0)}to{clip-path:inset(0 -60% 0 0)}}
 .k{animation:k 1.1s steps(1) infinite both}@keyframes k{0%{opacity:0}50%{opacity:1}}"""
     roles = "".join(f'<text class="r r{i}" x="1" y="138" font-size="26" style="animation-delay:{i * 4}s">{r}</text>'
                     for i, r in enumerate(ROLES))
+    window, motion = code_window(today, theme)
     body = f'''<text class="in" x="-2" y="92" font-size="57" font-weight="800" letter-spacing="-2">Mandip Bhattarai</text>{roles}
-<text class="m" x="1" y="169" font-size="17">Full-stack engineer, Kathmandu</text>{code_window(today, theme)}'''
-    card("header", 224, "Mandip Bhattarai, full-stack engineer in Kathmandu", body, theme, css)
+<text class="m" x="1" y="169" font-size="17">Full-stack engineer, Kathmandu</text>{window}'''
+    card("header", 224, "Mandip Bhattarai, full-stack engineer in Kathmandu", body, theme, css + motion)
 
 
 def links(theme):
