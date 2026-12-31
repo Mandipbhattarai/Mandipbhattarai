@@ -8,6 +8,7 @@ import json
 import math
 import os
 import pathlib
+import random
 import textwrap
 import urllib.request
 from html import escape
@@ -17,8 +18,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ICONS = json.loads((ROOT / "scripts/icons.json").read_text())
 W = 840
 THEMES = {
-    "dark": dict(text="#e6edf3", mute="#8b949e", accent="#ff7a45"),
-    "light": dict(text="#1f2328", mute="#59636e", accent="#d9480f"),
+    "dark": dict(text="#e6edf3", mute="#8b949e", accent="#5fd68b", water="#6cc4ff"),
+    "light": dict(text="#1f2328", mute="#59636e", accent="#15803d", water="#2b95e0"),
 }
 # highlight, base, shadow, engraving
 TIERS = {
@@ -83,23 +84,15 @@ def longest_run(counts):
 
 def summarise(days):
     counts = [n for _, n in days]
-    longest = longest_run(counts)
     past = counts[-365:]  # the medals cover the last 12 months
-    tail = counts[:-1] if counts and not counts[-1] else counts  # today isn't over yet
-    current = 0
-    for n in reversed(tail):
-        if not n:
-            break
-        current += 1
     months, weekdays = collections.Counter(), collections.Counter()
     for d, n in days[-364:]:  # 52 whole weeks, so every weekday gets an equal chance
         date = dt.date.fromisoformat(d)
         months[date.strftime("%B")] += n
         weekdays[date.strftime("%A")] += n
-    return dict(total=sum(counts), current=current,
-                longest=longest, medals=dict(total=sum(past), longest=longest_run(past),
-                                            active=sum(1 for n in past if n), best=max(past, default=0)),
-                month=months.most_common(1)[0][0], weekday=weekdays.most_common(1)[0][0], calendar=days[-365:])
+    return dict(medals=dict(total=sum(past), longest=longest_run(past),
+                            active=sum(1 for n in past if n), best=max(past, default=0)),
+                month=months.most_common(1)[0], weekday=weekdays.most_common(1)[0], calendar=days[-365:])
 
 
 def card(name, h, title, body, theme, css=""):
@@ -161,10 +154,10 @@ def header(today, theme):
 
 def links(theme):
     t = THEMES[theme]
-    line = f'fill="none" stroke="{t["accent"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
+    line = f'fill="none" stroke="{t["text"]}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"'
     icons = {
         "portfolio": (116, f'<g {line}><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20a15 15 0 0 1 0-20"/></g>'),
-        "linkedin": (116, f'<path d="{ICONS["linkedin"]}" fill="{t["accent"]}"/>'),
+        "linkedin": (116, f'<path d="{ICONS["linkedin"]}" fill="{t["text"]}"/>'),
         "email": (92, f'<g {line}><rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m2.5 7 9.5 6.5L21.5 7"/></g>'),
     }
     names = {"portfolio": "Portfolio", "linkedin": "LinkedIn", "email": "Email"}
@@ -204,31 +197,148 @@ def medal(n, tier, i):
 
 
 def calendar(days, top, t):
-    """GitHub-style grid: one column per week, Sunday first."""
+    """The last year as a tank: one column per week, Sunday first, with a food pellet per active day."""
     dates = [(dt.date.fromisoformat(d), n) for d, n in days]
     first = dates[0][0] - dt.timedelta(days=dates[0][0].isoweekday() % 7)
     cols = (dates[-1][0] - first).days // 7 + 1
     left, pitch = 40, (W - 40 + 3) / cols
-    size = pitch - 3
+    half = (pitch - 3) / 2
     busy = sorted(n for _, n in dates if n)
     cuts = [busy[len(busy) * q // 4] for q in (1, 2, 3)] if busy else []
-    out = [f'<text class="m" x="0" y="{top + row * pitch + size - 1:.1f}" font-size="13">{name}</text>'
+    out = [f'<text class="m" x="0" y="{top + row * pitch + 2 * half - 1:.1f}" font-size="13">{name}</text>'
            for row, name in ((1, "Mon"), (3, "Wed"), (5, "Fri"))]
-    weeks = collections.defaultdict(list)
-    for date, n in dates:
-        weeks[(date - first).days // 7].append((date, n))
-    for col, week in weeks.items():
-        x = left + col * pitch
-        for date, _ in week:
-            if date.day == 1 and col < cols - 1:
-                out.append(f'<text class="m" x="{x:.1f}" y="{top - 11}" font-size="13">{date.strftime("%b")}</text>')
-        cells = ""
-        for date, n in week:
-            paint = (f'fill="{t["accent"]}" opacity="{(.32, .54, .77, 1)[sum(n >= c for c in cuts)]}"' if n
-                     else f'fill="{t["mute"]}" opacity=".16"')
-            cells += f'<rect x="{x:.1f}" y="{top + date.isoweekday() % 7 * pitch:.1f}" width="{size:.1f}" height="{size:.1f}" rx="3" {paint}/>'
-        out.append(f'<g class="in" style="animation-delay:{col * .015:.2f}s">{cells}</g>')
-    return out
+    spots = [(left + (date - first).days // 7 * pitch + half, top + date.isoweekday() % 7 * pitch + half) for date, _ in dates]
+    points, eaten = route([spot for spot, (_, n) in zip(spots, dates) if n])
+    eaten = iter(eaten)
+    meals, dots = [], ""
+    for (date, n), (x, y) in zip(dates, spots):
+        if date.day == 1 and (date - first).days // 7 < cols - 1:
+            out.append(f'<text class="m" x="{x - half:.1f}" y="{top - 13}" font-size="13">{date.strftime("%b")}</text>')
+        dots += f'<circle cx="{x:.1f}" cy="{y:.1f}" r="1.3"/>'
+        if n:
+            level = sum(n >= c for c in cuts)
+            meals.append((next(eaten), f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{(2.7, 3.8, 4.9, 6.1)[level]}" '
+                                            f'class="f{level}"'))
+    css = [f".swim{{transform:translate(-99px,0);animation:swim {LOOP}s linear infinite}}@keyframes swim{{{swim(points)}}}", FISH_CSS,
+           "".join(f".f{k}{{--o:{o};opacity:{o}}}" for k, o in enumerate((.6, .75, .9, 1)))]
+    out.append('<defs><radialGradient id="food" cx=".35" cy=".3" r=".8"><stop stop-color="#ffc2cb"/><stop offset=".45" stop-color="#f7798f"/>'
+               f'<stop offset="1" stop-color="#d9486a"/></radialGradient></defs><g fill="{t["mute"]}" opacity=".45">{dots}</g>')
+    line, rules = trail(points, t["water"])
+    css.append(rules)
+    out.append(line + '<g class="in" fill="url(#food)">')
+    for i, (at, pellet) in enumerate(meals):
+        back = DONE + 2 + at * .02
+        out.append(f'{pellet} style="animation:e{i} {LOOP}s linear infinite"/>')
+        css.append(f"@keyframes e{i}{{0%,{at:.2f}%{{opacity:var(--o)}}{at + .12:.2f}%,{back:.1f}%{{opacity:0}}{back + 1:.1f}%,100%{{opacity:var(--o)}}}}")
+    return out + ["</g>", FISH], "\n".join(css)
+
+
+# A koi wanders the tank: it picks a random pellet nearby, curves towards it, and eats whatever its
+# mouth meets on the way. When everything is gone it swims off and the food is topped up.
+LOOP, DONE = 68, 92  # seconds per loop; when the fish has left, in % of the loop
+SIZE = .74  # scale of the fish
+MOUTH = 26 * SIZE  # the mouth is this far ahead of the fish's centre
+STEP = 1 / 30  # seconds per simulation step
+
+
+def wander(food, seed, limit):
+    """Simulate one swim. Returns [(seconds, x, y, heading)] and when each pellet is eaten, or None past the limit."""
+    rng = random.Random(seed)
+    low, high = min(y for _, y in food), max(y for _, y in food)
+    x, y, heading, turning, speed, clock = -45.0, (low + high) / 2, 0.0, 0.0, 150.0, 0.0
+    left, eaten, path = dict(enumerate(food)), {}, []
+    goal, chase = None, 0.0
+    angle = lambda a: (a + math.pi) % (2 * math.pi) - math.pi
+    while left or -50 < x < W + 50:
+        if clock > limit:
+            return None
+        path.append((clock, x, y, heading))
+        mx, my = x + MOUTH * math.cos(heading), y + MOUTH * math.sin(heading)
+        for i in [i for i, (fx, fy) in left.items() if math.dist((fx, fy), (mx, my)) < 12]:
+            eaten[i] = clock
+            del left[i]
+        chase += STEP
+        if left and (goal not in left or chase > 1.6):
+            # Near and ahead is easiest; the random part keeps it from sweeping up in rows.
+            goal = min(left, key=lambda i: math.dist(left[i], (mx, my)) + rng.uniform(0, 55)
+                       + 38 * abs(angle(math.atan2(left[i][1] - y, left[i][0] - x) - heading)))
+            chase = 0.0
+        aim = left[goal] if left else (W + 400 if x > W / 2 else -400, (low + high) / 2)
+        soon = y + math.sin(heading) * speed * .3
+        if soon < low - 6 or soon > high + 6:  # about to hit the glass: turn back
+            aim = x + math.copysign(30, math.cos(heading)), (low + high) / 2
+        off = angle(math.atan2(aim[1] - y, aim[0] - x) - heading)
+        want = max(-5.2, min(5.2, off * 5)) + .5 * math.sin(clock * 2.3)
+        turning += (want - turning) * .22
+        heading += turning * STEP
+        speed += (215 - 24 * abs(turning) - speed) * .08
+        x, y, clock = x + speed * math.cos(heading) * STEP, y + speed * math.sin(heading) * STEP, clock + STEP
+    path.append((clock, x, y, heading))
+    return path, [eaten[i] for i in range(len(food))]
+
+
+def route(food):
+    """The quickest of a few random swims, with times as % of the loop and px swum along the way."""
+    best, limit = None, 400
+    for seed in range(80):
+        swum = wander(food, seed, limit)
+        if swum:
+            best, limit = swum, swum[0][-1][0]
+    path, eaten = best
+    scale, far, points = DONE / limit, 0, []
+    path = [(clock, round(x, 1), round(y, 1), heading) for clock, x, y, heading in path[:-1:2] + path[-1:]]
+    for k, (clock, x, y, heading) in enumerate(path):
+        far += math.dist(path[k - 1][1:3], (x, y)) if k else 0
+        points.append((clock * scale, far, x, y, heading))
+    return points, [e * scale for e in eaten]
+
+
+def swim(points):
+    return "".join(f"{at:.2f}%{',100%' if at == points[-1][0] else ''}{{transform:translate({x:.1f}px,{y:.1f}px) scale({SIZE}) "
+                   f"rotate({math.degrees(heading):.0f}deg)}}" for at, _, x, y, heading in points[:-1:2] + points[-1:])
+
+
+def trail(points, colour):
+    """Short pieces of the fish's path. Each appears as the fish passes, then thins and fades out."""
+    line = ""
+    for k in range(0, len(points) - 1, 3):
+        piece = points[k:k + 4]
+        d = "M" + "L".join(f"{x} {y}" for _, _, x, y, _ in piece)
+        line += f'<path class="t" d="{d}" style="--d:{piece[-1][0] / 100 * LOOP - LOOP:.2f}s"/>'
+    css = (f".t{{fill:none;stroke:{colour};stroke-linejoin:round;opacity:0;animation:t {LOOP}s linear infinite;animation-delay:var(--d)}}"
+           f"@keyframes t{{0%{{opacity:.85;stroke-width:4}}{160 / LOOP:.2f}%,100%{{opacity:0;stroke-width:1}}}}")
+    return line, css
+
+
+# A koi seen from above, facing right. Three nested body parts bend one after another, so it swims with a wave.
+FISH = """<defs><linearGradient id="skin" gradientUnits="userSpaceOnUse" x1="0" y1="-9" x2="0" y2="9"><stop stop-color="#a83a08"/><stop offset=".22" stop-color="#ee6a12"/><stop offset=".5" stop-color="#ffa040"/><stop offset=".78" stop-color="#ee6a12"/><stop offset="1" stop-color="#a83a08"/></linearGradient>
+<linearGradient id="pale" gradientUnits="userSpaceOnUse" x1="0" y1="-9" x2="0" y2="9"><stop stop-color="#cdb8a4"/><stop offset=".3" stop-color="#fff6ea"/><stop offset=".7" stop-color="#fff6ea"/><stop offset="1" stop-color="#cdb8a4"/></linearGradient>
+<linearGradient id="veil" gradientUnits="userSpaceOnUse" x1="-18" y1="0" x2="-44" y2="0"><stop stop-color="#f27a1c" stop-opacity=".95"/><stop offset="1" stop-color="#ffc48a" stop-opacity=".45"/></linearGradient>
+<pattern id="scale" width="3.6" height="3.6" patternUnits="userSpaceOnUse"><path d="M3.6 0A1.8 1.8 0 0 0 3.6 3.6M1.8-1.8A1.8 1.8 0 0 0 1.8 1.8M1.8 1.8A1.8 1.8 0 0 0 1.8 5.4" fill="none" stroke="#7d2a04" stroke-width=".45" opacity=".5"/></pattern></defs>
+<g class="swim"><g class="b1">
+<g class="b2"><g class="b3"><g class="b4"><path d="M-19-1.6C-26-3-33-9-43-9.5C-39-5-36-2-35 0C-36 2-39 5-43 9.5C-33 9-26 3-19 1.6Z" fill="url(#veil)"/><path d="M-21-.8L-39-7M-21-.4L-37-4M-21 .4L-37 4M-21 .8L-39 7" stroke="#c9550c" stroke-width=".4" opacity=".55"/></g>
+<path d="M-6-5.2C-12-4.2-17-2.6-21-1.5L-21 1.5C-17 2.6-12 4.2-6 5.2Q-4 0-6-5.2Z" fill="url(#skin)"/><path d="M-6-5.2C-12-4.2-17-2.6-21-1.5L-21 1.5C-17 2.6-12 4.2-6 5.2Q-4 0-6-5.2Z" fill="url(#scale)"/><path d="M-9-4.7C-13-4-14-3.3-15-2.9C-14 0-15 2-12 4.2L-9 4.7C-11 2-8-2-9-4.7Z" fill="url(#pale)"/></g>
+<path d="M-4 5C-8 7-11 9-12 10.5C-8 10.5-3 8.5-1 6.2ZM-4-5C-8-7-11-9-12-10.5C-8-10.5-3-8.5-1-6.2Z" fill="#ffb070" opacity=".75"/>
+<path d="M9-7.5C3-7.6-3-6.2-7-5L-7 5C-3 6.2 3 7.6 9 7.5Q11 0 9-7.5Z" fill="url(#skin)"/><path d="M9-7.5C3-7.6-3-6.2-7-5L-7 5C-3 6.2 3 7.6 9 7.5Q11 0 9-7.5Z" fill="url(#scale)"/><path d="M5-1.2C0-2.4-6-1.4-10 0C-6 1.4 0 1.4 5 .8Z" fill="#c9500c" opacity=".8"/></g>
+<g class="fl"><path d="M12-6.5C9-11-1-17-5-15.5C-3-11 3-7 7-6Z" fill="#ffb070" opacity=".8"/><path d="M10-7L-3-14.5M9-6.6L0-11.5" stroke="#c9550c" stroke-width=".4" opacity=".6"/></g>
+<g class="fr"><path d="M12 6.5C9 11-1 17-5 15.5C-3 11 3 7 7 6Z" fill="#ffb070" opacity=".8"/><path d="M10 7L-3 14.5M9 6.6L0 11.5" stroke="#c9550c" stroke-width=".4" opacity=".6"/></g>
+<path d="M7-7.5C14-7.8 21-6 25.5-2.2Q27 0 25.5 2.2C21 6 14 7.8 7 7.5Q9 0 7-7.5Z" fill="url(#skin)"/><path d="M12-7.3C16-7 19-6 21-4.8C19-2 20 2 21 4.8C19 6 16 7 13 7.3C10 4 14-3 12-7.3Z" fill="url(#pale)"/>
+<path d="M12.5-6.8Q9.5-4 10-1.5M12.5 6.8Q9.5 4 10 1.5" fill="none" stroke="#8f3206" stroke-width=".7" opacity=".7"/><path d="M25-2Q28-3.5 28.5-5M25 2Q28 3.5 28.5 5" fill="none" stroke="#d9772f" stroke-width=".6" stroke-linecap="round"/>
+<ellipse cx="20" cy="-5" rx="1.5" ry="1.1" fill="#15100d"/><ellipse cx="20" cy="5" rx="1.5" ry="1.1" fill="#15100d"/><circle cx="20.4" cy="-5.3" r=".4" fill="#fff"/><circle cx="20.4" cy="4.7" r=".4" fill="#fff"/></g></g>"""
+FISH_CSS = """.b1,.b2,.b3,.b4{animation:sway .8s ease-in-out infinite alternate}.b1{--a:3deg}.b2{--a:-7deg;transform-origin:4px 0;animation-delay:-.65s}
+.b3{--a:-12deg;transform-origin:-7px 0;animation-delay:-.45s}.b4{--a:-20deg;transform-origin:-20px 0;animation-delay:-.2s}
+@keyframes sway{from{transform:rotate(calc(var(--a)*-1))}to{transform:rotate(var(--a))}}
+.fl{transform-origin:10px -6px;animation:fl .9s ease-in-out infinite alternate}@keyframes fl{to{transform:rotate(16deg)}}
+.fr{transform-origin:10px 6px;animation:fr .9s ease-in-out infinite alternate}@keyframes fr{to{transform:rotate(-16deg)}}"""
+
+
+def tear_off(text):
+    """A 90px tear-off calendar with rings, showing a short word."""
+    return ('<defs><linearGradient id="page" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#55b4f0"/><stop offset="1" stop-color="#2f6fd0"/></linearGradient>'
+            '<linearGradient id="bar" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#2d6cc8"/><stop offset="1" stop-color="#23509c"/></linearGradient></defs>'
+            '<rect y="6" width="90" height="86" rx="9" fill="url(#page)"/><path d="M0 28V15a9 9 0 0 1 9-9h72a9 9 0 0 1 9 9v13z" fill="url(#bar)"/>'
+            '<rect x="17" width="8" height="18" rx="4" fill="#7fd0f5"/><rect x="65" width="8" height="18" rx="4" fill="#7fd0f5"/>'
+            f'<text x="45" y="72" font-size="34" font-weight="800" letter-spacing="-1" text-anchor="middle" style="fill:#fff">{text}</text>')
 
 
 def stats(s, theme):
@@ -240,26 +350,22 @@ def stats(s, theme):
         out.append(f'<linearGradient id="{tier}" gradientUnits="userSpaceOnUse" x1="-50" y1="-60" x2="50" y2="60"><stop stop-color="{hi}"/><stop offset=".45" stop-color="{mid}"/><stop offset=".75" stop-color="{lo}"/><stop offset="1" stop-color="{mid}"/></linearGradient>'
                    f'<linearGradient id="{tier}f" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="{hi}"/><stop offset="1" stop-color="{mid}"/></linearGradient>')
     out.append("</defs>")
-    for i, (v, label) in enumerate(((s["total"], "contributions, all time"), (s["current"], "day streak"),
-                                    (s["longest"], "longest streak"))):
-        x = i * 265
-        out.append(f'<g class="in" style="animation-delay:{i * .08:.2f}s"><text x="{x}" y="50" font-size="46" font-weight="700" letter-spacing="-1.4">{v:,}</text>'
-                   f'<text class="m" x="{x + 2}" y="78" font-size="17">{label}</text></g>')
-    out.append('<text x="0" y="142" font-size="24" font-weight="700" letter-spacing="-.4">Last 12 months</text>')
-    out += calendar(s["calendar"], 186, t)
-    for i, (label, v) in enumerate((("Best month", s["month"]), ("Best day", s["weekday"]))):
-        x = i * 530
-        out.append(f'<g class="in" style="animation-delay:{.3 + i * .1:.1f}s"><text class="m" x="{x + 2}" y="340" font-size="17">{label}</text>'
-                   f'<text x="{x - 1}" y="390" font-size="50" font-weight="800" letter-spacing="-2" style="fill:{t["accent"]}">{v}</text></g>')
+    out.append('<text x="0" y="30" font-size="24" font-weight="700" letter-spacing="-.4">Last 12 months</text>')
+    for i, (label, (name, _)) in enumerate((("Best month", s["month"]), ("Best day", s["weekday"]))):
+        out.append(f'<g class="in" style="animation-delay:{.2 + i * .1:.1f}s"><g transform="translate({530 + i * 170} 0)"><g transform="scale(.44)">{tear_off(name[:3])}</g>'
+                   f'<text class="m" x="50" y="16" font-size="13">{label}</text><text x="50" y="35" font-size="17" font-weight="700" letter-spacing="-.3">{name}</text></g></g>')
+    grid, motion = calendar(s["calendar"], 86, t)
+    out += grid
+    css += motion
     m = s["medals"]
     trophies = [(m["total"], (500, 1500, 3000), "contributions"), (m["longest"], (14, 30, 60), "days in a row"),
                 (m["active"], (90, 180, 270), "active days"), (m["best"], (10, 25, 50), "in one day")]
     trophies = [((n, tier_for(n, steps)), label) for n, steps, label in trophies if tier_for(n, steps)]
     for i, ((n, tier), label) in enumerate(trophies):
         x = W / len(trophies) * (i + .5)
-        out.append(f'<g transform="translate({x:.0f} 512)"><g class="p" style="animation-delay:{.4 + i * .12:.2f}s">{medal(n, tier, i)}</g>'
+        out.append(f'<g transform="translate({x:.0f} 294)"><g class="p" style="animation-delay:{.4 + i * .12:.2f}s">{medal(n, tier, i)}</g>'
                    f'<text y="104" font-size="17" font-weight="600" text-anchor="middle">{label}</text></g>')
-    card("stats", 638, f'{s["total"]:,} contributions, {s["current"]}-day streak, longest streak {s["longest"]} days, best month {s["month"]}, best day {s["weekday"]}', "\n".join(out), theme, css)
+    card("stats", 420, f'Last 12 months: {m["total"]:,} contributions, {m["active"]} active days, longest streak {m["longest"]} days, best month {s["month"][0]}, best day {s["weekday"][0]}', "\n".join(out), theme, css)
 
 
 def stack(theme):
